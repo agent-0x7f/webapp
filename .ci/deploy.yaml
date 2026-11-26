@@ -38,9 +38,16 @@ spec:
                   optional: false
           ports:
             - containerPort: 8080
+          # Keep serving until the ingress has dropped this pod's endpoint; without
+          # it, a rollout answers some requests with a 502 or a 504.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
+          # /healthz queries the database: readiness only, as a restart can't fix the database
           livenessProbe:
             httpGet:
-              path: /healthz
+              path: /livez
               port: 8080
             initialDelaySeconds: 30
             periodSeconds: 30

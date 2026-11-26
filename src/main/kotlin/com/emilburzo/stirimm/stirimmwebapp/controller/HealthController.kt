@@ -15,4 +15,8 @@ class HealthController(private val dataSource: DataSource) {
         }
         return ResponseEntity.ok("ok")
     }
+
+    // Liveness: answers without the database, which /healthz checks for readiness
+    @GetMapping("/livez")
+    fun live(): ResponseEntity<String> = ResponseEntity.ok("ok")
 }
