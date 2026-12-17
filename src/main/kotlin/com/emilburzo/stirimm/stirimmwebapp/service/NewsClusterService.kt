@@ -12,7 +12,10 @@ data class NewsCluster(
 @Service
 class NewsClusterService {
 
-    fun cluster(articles: List<News>): List<NewsCluster> {
+    fun cluster(
+        articles: List<News>,
+        frequencies: DocumentFrequencies = DocumentFrequencies.UNIFORM
+    ): List<NewsCluster> {
         val n = articles.size
         if (n == 0) return emptyList()
 
@@ -27,32 +30,32 @@ class NewsClusterService {
         }
         fun union(a: Int, b: Int) { parent[find(a)] = find(b) }
 
-        // Precompute trigram sets and content word sets
+        // Precompute trigram sets and weighted content words
         val titleTrigrams = articles.map { trigrams(it.title) }
-        val descTrigrams = articles.map { trigrams(it.description.take(500)) }
-        val titleWords = articles.map { words(it.title) }
-        val descWords = articles.map { words(it.description.take(500)) }
+        val descTrigrams = articles.map { trigrams(it.description.take(DESCRIPTION_CHARS)) }
+        val titleWords = articles.map { weigh(words(it.title), frequencies) }
+        val descWords = articles.map { weigh(words(it.description.take(DESCRIPTION_CHARS)), frequencies) }
 
-        // Pairwise comparison
         // Four scoring signals (best one wins):
         // 1. Title char-trigram Jaccard — catches similar titles
         // 2. Description char-trigram Jaccard (×0.9) — catches copy-pasted press releases
-        // 3. Description word-level Dice coefficient (stop words removed) — catches same-event
+        // 3. Description word-level Dice (stop words removed, common words weighted down) — catches same-event
         //    articles with different prose but shared entities/numbers/key terms
-        // 4. Title word-level Dice (×0.9) — catches same-event articles covered from different
+        // 4. Title word-level Dice (×0.9, same weights) — catches same-event articles covered from different
         //    angles that share key entity names (proper nouns, locations) in their titles
+        fun score(i: Int, j: Int): Double = maxOf(
+            jaccardSimilarity(titleTrigrams[i], titleTrigrams[j]),
+            jaccardSimilarity(descTrigrams[i], descTrigrams[j]) * 0.9,
+            weightedDice(descWords[i], descWords[j]),
+            weightedDice(titleWords[i], titleWords[j]) * 0.9
+        )
+
         // Cross-source: threshold 0.35 (same event covered by different outlets)
         // Same-source: threshold 0.8 (catch true duplicates, e.g. RSS republish with minor edits)
         for (i in 0 until n) {
             for (j in i + 1 until n) {
-                val sameSource = articles[i].source == articles[j].source
-                val titleSim = jaccardSimilarity(titleTrigrams[i], titleTrigrams[j])
-                val descSim = jaccardSimilarity(descTrigrams[i], descTrigrams[j])
-                val descWordDice = diceSimilarity(descWords[i], descWords[j])
-                val titleWordDice = diceSimilarity(titleWords[i], titleWords[j])
-                val score = maxOf(titleSim, descSim * 0.9, descWordDice, titleWordDice * 0.9)
-                val threshold = if (sameSource) 0.8 else 0.35
-                if (score > threshold) {
+                val threshold = if (articles[i].source == articles[j].source) SAME_SOURCE_THRESHOLD else CROSS_SOURCE_THRESHOLD
+                if (score(i, j) > threshold) {
                     union(i, j)
                 }
             }
@@ -65,26 +68,40 @@ class NewsClusterService {
         }
 
         // For each cluster:
-        // 1. Collapse same-source duplicates — keep latest per source (corrected version)
-        // 2. Among the remaining (one per source), pick earliest as primary (first to report)
+        // 1. Primary: collapse each source to its latest article (corrected version), then pick the earliest
+        //    across sources (first to report)
+        // 2. Per other source: its article closest to the primary — a source can have another story's article in
+        //    the cluster when two stories got linked — and of that article's republished versions, the latest
         return groups.values.map { indices ->
-            val latestPerSource = indices
-                .groupBy { articles[it].source }
-                .values
+            val bySource = indices.groupBy { articles[it].source }
+            val primaryIndex = bySource.values
                 .map { sourceIndices -> sourceIndices.maxBy { articles[it].publishDate } }
-
-            val sorted = latestPerSource.sortedBy { articles[it].publishDate }
-            val primary = articles[sorted.first()]
-            NewsCluster(
-                primary = primary,
-                duplicates = sorted.drop(1)
-                    .map { articles[it] }
-                    .filter { it.source != primary.source }
-            )
+                .minBy { articles[it].publishDate }
+            val primary = articles[primaryIndex]
+            val duplicates = bySource
+                .filterKeys { it != primary.source }
+                .values
+                .map { sourceIndices ->
+                    val closest = sourceIndices.maxWith(
+                        compareBy({ score(primaryIndex, it) }, { articles[it].publishDate })
+                    )
+                    sourceIndices
+                        .filter { it == closest || score(closest, it) > SAME_SOURCE_THRESHOLD }
+                        .maxBy { articles[it].publishDate }
+                }
+                .sortedBy { articles[it].publishDate }
+                .map { articles[it] }
+            NewsCluster(primary = primary, duplicates = duplicates)
         }.sortedByDescending { it.primary.publishDate }
     }
 
     companion object {
+        const val CROSS_SOURCE_THRESHOLD = 0.35
+        const val SAME_SOURCE_THRESHOLD = 0.8
+
+        // Descriptions are compared on their start: enough for press release copies
+        const val DESCRIPTION_CHARS = 500
+
         // NFKD decomposition normalizes Unicode mathematical bold/italic/sans-serif characters
         // (e.g. 𝐓𝐀𝐑𝐎𝐌 → TAROM) which news sites use for styling. Also strips diacritics
         // (ă→a, ș→s) which improves matching across variant spellings.
@@ -117,6 +134,9 @@ class NewsClusterService {
                 .toSet()
         }
 
+        fun weigh(words: Set<String>, frequencies: DocumentFrequencies): Map<String, Double> =
+            words.associateWith { frequencies.weight(it) }
+
         fun jaccardSimilarity(a: Set<String>, b: Set<String>): Double {
             if (a.isEmpty() && b.isEmpty()) return 0.0
             val intersection = a.count { it in b }
@@ -124,11 +144,12 @@ class NewsClusterService {
             return if (union == 0) 0.0 else intersection.toDouble() / union
         }
 
-        fun diceSimilarity(a: Set<String>, b: Set<String>): Double {
-            if (a.isEmpty() && b.isEmpty()) return 0.0
-            val intersection = a.count { it in b }
-            val total = a.size + b.size
-            return if (total == 0) 0.0 else 2.0 * intersection / total
+        /** Sørensen–Dice over weighted words: 2 × weight(A ∩ B) / (weight(A) + weight(B)). */
+        fun weightedDice(a: Map<String, Double>, b: Map<String, Double>): Double {
+            val total = a.values.sum() + b.values.sum()
+            if (total == 0.0) return 0.0
+            val shared = a.entries.sumOf { (word, weight) -> if (word in b) weight else 0.0 }
+            return 2.0 * shared / total
         }
     }
 }

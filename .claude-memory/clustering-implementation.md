@@ -124,3 +124,18 @@ duplicates = sorted.drop(1).map { articles[it] }.filter { it.source != primary.s
 - 200 articles fetched, 26 multi-source clusters found (~60% dedup rate matches investigation predictions)
 - Largest clusters: 8-9 sources for major news stories
 - Clustering is imperceptible in page load time (sub-millisecond for 200 articles)
+
+## Common-word weighting and per-source article choice (2026-12-17)
+Evaluation and numbers: `clustering-evaluation-2026-12.md`.
+- **Word weights:** title and description word Dice weigh each word `min(1, idf / 3)`, idf = ln(articles / articles
+  containing the word) over the last 30 days (`DocumentFrequencies`, loaded by `NewsService` at most once a day,
+  `findByPublishDateAfter`). Only words in more than ~1 in 20 articles weigh less (mare 2,121 of 5,650: 0.33,
+  decembrie 0.42, politistii 0.79); rarer words weigh 1, as before. `DocumentFrequencies.UNIFORM` (no counts, e.g.
+  an empty database) is plain Dice. Tests run with `src/test/resources/common-words.tsv`, the 336 words in at least
+  100 of 30 days' articles.
+- **Cap instead of full IDF:** full IDF broke the handball case and merged the police local/national case (see the
+  evaluation); the cap keeps them and most of the gain.
+- **Per-source article:** the primary is chosen as before (latest per source, earliest across sources); each other
+  source then shows its article closest to the primary, and of that article's republished versions (same-source
+  score > 0.8) the latest. Before, the latest article of the source, which could be a chained-in story's.
+- **Changed expectation:** TAROM "different angles" no longer clusters (it linked only via "Baia Mare"/"Satu Mare").
