@@ -4,10 +4,14 @@ import com.emilburzo.stirimm.stirimmwebapp.persistence.News
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import java.time.LocalDateTime
+import kotlin.math.ln
 
 class NewsClusterServiceTest {
 
     private val service = NewsClusterService()
+
+    // Clustering as in production: word weights from 30 days of articles
+    private fun cluster(articles: List<News>) = service.cluster(articles, COMMON_WORDS)
 
     private fun makeNews(
         id: Long,
@@ -100,32 +104,60 @@ class NewsClusterServiceTest {
     }
 
     @Test
-    fun `dice similarity of identical sets`() {
-        val s = setOf("abc", "bcd", "cde")
-        assertEquals(1.0, NewsClusterService.diceSimilarity(s, s))
+    fun `weighted dice with equal weights is plain dice`() {
+        val a = mapOf("abc" to 1.0, "bcd" to 1.0, "cde" to 1.0)
+        val b = mapOf("bcd" to 1.0, "cde" to 1.0, "xyz" to 1.0)
+        assertEquals(2.0 * 2 / 6, NewsClusterService.weightedDice(a, b), 1e-9)
+        assertEquals(1.0, NewsClusterService.weightedDice(a, a), 1e-9)
     }
 
     @Test
-    fun `dice similarity of disjoint sets`() {
-        assertEquals(0.0, NewsClusterService.diceSimilarity(setOf("abc"), setOf("xyz")))
+    fun `weighted dice of disjoint and empty sets`() {
+        assertEquals(0.0, NewsClusterService.weightedDice(mapOf("abc" to 1.0), mapOf("xyz" to 1.0)))
+        assertEquals(0.0, NewsClusterService.weightedDice(emptyMap(), emptyMap()))
     }
 
     @Test
-    fun `dice similarity of empty sets`() {
-        assertEquals(0.0, NewsClusterService.diceSimilarity(emptySet(), emptySet()))
+    fun `shared common words count less than shared rare words`() {
+        val fire = mapOf("incendiu" to 1.0, "baia" to 0.1, "mare" to 0.1)
+        val concert = mapOf("concert" to 1.0, "baia" to 0.1, "mare" to 0.1)
+        assertTrue(NewsClusterService.weightedDice(fire, concert) < 0.2, "plain Dice would be 0.67")
+    }
+
+    // --- Word weights ---
+
+    @Test
+    fun `common words weigh less, rare and unseen words weigh 1`() {
+        assertTrue(COMMON_WORDS.weight("mare") < 0.5, "'mare' is in more than a third of the articles")
+        assertTrue(COMMON_WORDS.weight("politistii") < 1.0)
+        assertEquals(1.0, COMMON_WORDS.weight("minaur"), "words in fewer than ~1 in 20 articles keep full weight")
+        assertEquals(1.0, COMMON_WORDS.weight("tarom"))
+        assertEquals(1.0, DocumentFrequencies.UNIFORM.weight("mare"))
+    }
+
+    @Test
+    fun `document frequencies count each article once per word`() {
+        val frequencies = DocumentFrequencies.of(listOf(
+            makeNews(1, "Baia Mare", "source1", description = "Baia Mare, Baia Mare și iar Baia Mare"),
+            makeNews(2, "Concert la Baia Mare", "source2"),
+            makeNews(3, "Ninsori", "source3")
+        ))
+        assertEquals(ln(3.0 / 2) / DocumentFrequencies.CAP, frequencies.weight("baia"), 1e-9)
+        assertEquals(ln(3.0) / DocumentFrequencies.CAP, frequencies.weight("ninsori"), 1e-9)
+        assertEquals(ln(3.0) / DocumentFrequencies.CAP, frequencies.weight("unseen"), 1e-9)
     }
 
     // --- Clustering tests ---
 
     @Test
     fun `empty list returns empty`() {
-        assertEquals(emptyList<NewsCluster>(), service.cluster(emptyList()))
+        assertEquals(emptyList<NewsCluster>(), cluster(emptyList()))
     }
 
     @Test
     fun `single article returns single cluster with no duplicates`() {
         val article = makeNews(1, "Test article", "source1")
-        val result = service.cluster(listOf(article))
+        val result = cluster(listOf(article))
         assertEquals(1, result.size)
         assertEquals(article, result[0].primary)
         assertTrue(result[0].duplicates.isEmpty())
@@ -137,7 +169,7 @@ class NewsClusterServiceTest {
             publishDate = LocalDateTime.of(2024, 1, 1, 10, 0))
         val newer = makeNews(2, "Accident grav pe DN18 în Baia Mare", "source1",
             publishDate = LocalDateTime.of(2024, 1, 1, 10, 5))
-        val result = service.cluster(listOf(older, newer))
+        val result = cluster(listOf(older, newer))
         assertEquals(1, result.size, "Identical same-source articles should be merged into one cluster")
         assertEquals(newer.id, result[0].primary.id, "Latest version should be kept as primary")
         assertTrue(result[0].duplicates.isEmpty(),
@@ -157,7 +189,7 @@ class NewsClusterServiceTest {
             "vasiledale.ro",
             description = "Situație pur și simplu haluncinantă în comuna maramureșeană Săcel.",
             publishDate = LocalDateTime.of(2024, 1, 1, 10, 5))
-        val result = service.cluster(listOf(original, corrected))
+        val result = cluster(listOf(original, corrected))
         assertEquals(1, result.size, "Same-source near-duplicates should be merged")
         assertEquals(corrected.id, result[0].primary.id, "Corrected (latest) version should be shown")
     }
@@ -166,7 +198,7 @@ class NewsClusterServiceTest {
     fun `same-source different articles are not clustered`() {
         val a = makeNews(1, "Accident grav pe DN18 în Baia Mare", "source1")
         val b = makeNews(2, "Meteo: prognoza pentru weekend în Maramureș", "source1")
-        val result = service.cluster(listOf(a, b))
+        val result = cluster(listOf(a, b))
         assertEquals(2, result.size, "Different articles from same source should stay separate")
     }
 
@@ -174,7 +206,7 @@ class NewsClusterServiceTest {
     fun `near-duplicate titles from different sources are clustered`() {
         val a = makeNews(1, "Accident grav pe DN18 în Baia Mare", "source1")
         val b = makeNews(2, "Accident grav pe DN 18 în Baia Mare", "source2")
-        val result = service.cluster(listOf(a, b))
+        val result = cluster(listOf(a, b))
         assertEquals(1, result.size)
         assertEquals(1, result[0].duplicates.size)
     }
@@ -183,7 +215,7 @@ class NewsClusterServiceTest {
     fun `completely different articles are not clustered`() {
         val a = makeNews(1, "Accident grav pe DN18 în Baia Mare", "source1")
         val b = makeNews(2, "Meteo: prognoza pentru weekend în Maramureș", "source2")
-        val result = service.cluster(listOf(a, b))
+        val result = cluster(listOf(a, b))
         assertEquals(2, result.size)
     }
 
@@ -193,7 +225,7 @@ class NewsClusterServiceTest {
             publishDate = LocalDateTime.of(2024, 1, 1, 10, 0))
         val late = makeNews(2, "Accident grav pe DN18 în Baia Mare", "source2",
             publishDate = LocalDateTime.of(2024, 1, 1, 14, 0))
-        val result = service.cluster(listOf(late, early))
+        val result = cluster(listOf(late, early))
         assertEquals(1, result.size)
         assertEquals(early.id, result[0].primary.id)
         assertEquals(late.id, result[0].duplicates[0].id)
@@ -207,7 +239,7 @@ class NewsClusterServiceTest {
             publishDate = LocalDateTime.of(2024, 1, 1, 11, 0))
         val c = makeNews(3, "Viteză record de 135 km pe oră în Baia Mare", "source3",
             publishDate = LocalDateTime.of(2024, 1, 1, 12, 0))
-        val result = service.cluster(listOf(a, b, c))
+        val result = cluster(listOf(a, b, c))
         assertEquals(1, result.size)
         assertEquals(a.id, result[0].primary.id)
         assertEquals(2, result[0].duplicates.size)
@@ -220,7 +252,7 @@ class NewsClusterServiceTest {
             publishDate = LocalDateTime.of(2024, 1, 1, 10, 0))
         val b = makeNews(2, "Incredibil: prins cu 135 km/h", "source2", description = sharedDesc,
             publishDate = LocalDateTime.of(2024, 1, 1, 11, 0))
-        val result = service.cluster(listOf(a, b))
+        val result = cluster(listOf(a, b))
         assertEquals(1, result.size)
     }
 
@@ -236,7 +268,7 @@ class NewsClusterServiceTest {
             publishDate = LocalDateTime.of(2024, 1, 1, 11, 0))
         val c = makeNews(3, "Accident grav pe DN18 în Baia Mare", "source1",
             publishDate = LocalDateTime.of(2024, 1, 1, 12, 0))
-        val result = service.cluster(listOf(a, b, c))
+        val result = cluster(listOf(a, b, c))
         assertEquals(1, result.size)
         assertEquals(b.id, result[0].primary.id, "source2 is earliest after same-source dedup")
         assertEquals(1, result[0].duplicates.size)
@@ -264,7 +296,7 @@ class NewsClusterServiceTest {
             description = """HANDBAL MASCULIN – LIGA I. Luni, 16 februarie 2026, în Sala Sporturilor „Lascăr Pană" din Baia Mare, în meci contând pentru etapa a 13-a Liga I la handbal masculin, CS Minaur Baia Mare a câștigat, cu 26-24 (12-9), partida cu CSM Constanța. Meciul, arbitrat de buzoianul Ionuț Velișca și gălățeanul Ciprian Popa, a opus echipele clasate pe locurile 6 și 7.""",
             publishDate = LocalDateTime.of(2026, 2, 16, 21, 0))
 
-        val result = service.cluster(listOf(a, b, c))
+        val result = cluster(listOf(a, b, c))
         assertEquals(1, result.size, "All three articles about the same match should be clustered together")
         assertEquals(2, result[0].duplicates.size, "Should have 2 duplicates (one per additional source)")
     }
@@ -283,7 +315,7 @@ class NewsClusterServiceTest {
             "24news.ro",
             description = """Astă-noapte, în jurul orei 00:30, polițiștii Secției 1 Poliție Rurală Groși au oprit pentru control un autoturism condus în localitatea Coltău. La volan a fost identificat un bărbat în vârstă de 38 de ani, din Baia Mare. În urma verificărilor efectuate s-a stabilit faptul că acesta nu deține permis de conducere, iar testarea cu aparatul etilotest a indicat o alcoolemie de 0,52 mg/l.""",
             publishDate = LocalDateTime.of(2026, 2, 15, 10, 0))
-        val result = service.cluster(listOf(theft, drunkDriving))
+        val result = cluster(listOf(theft, drunkDriving))
         assertEquals(2, result.size, "Different police incidents should not be clustered even if they share location names")
     }
 
@@ -300,7 +332,7 @@ class NewsClusterServiceTest {
             "jurnalmm.ro",
             description = """Polițiștii au intervenit, în ultimele 24 de ore, la peste 2.300 de solicitări ale cetățenilor, au aplicat peste 10.200 de sancțiuni contravenționale și au reținut 520 de permise de conducere, potrivit unui bilanț transmis de autorități. La data de 13 februarie, polițiștii au acționat la nivel național pentru prevenirea faptelor antisociale, organizând 540 de acțiuni.""",
             publishDate = LocalDateTime.of(2026, 2, 14, 8, 0))
-        val result = service.cluster(listOf(localOperation, nationalSummary))
+        val result = cluster(listOf(localOperation, nationalSummary))
         assertEquals(2, result.size, "Different police reports should not be clustered even if they share institutional vocabulary")
     }
 
@@ -310,7 +342,7 @@ class NewsClusterServiceTest {
             publishDate = LocalDateTime.of(2024, 1, 1, 8, 0))
         val recent = makeNews(2, "Meteo: prognoza pentru weekend în Maramureș", "source2",
             publishDate = LocalDateTime.of(2024, 1, 2, 12, 0))
-        val result = service.cluster(listOf(old, recent))
+        val result = cluster(listOf(old, recent))
         assertEquals(2, result.size)
         assertEquals(recent.id, result[0].primary.id)
         assertEquals(old.id, result[1].primary.id)
@@ -329,14 +361,15 @@ class NewsClusterServiceTest {
             "source2",
             description = "TAROM suspendă pe termen nedeterminat zborurile Satu Mare-București",
             publishDate = LocalDateTime.of(2026, 2, 17, 11, 0))
-        val result = service.cluster(listOf(normal, unicodeBold))
+        val result = cluster(listOf(normal, unicodeBold))
         assertEquals(1, result.size, "Unicode bold TAROM should match regular TAROM")
     }
 
     @Test
-    fun `same-event articles with different angles cluster via title word overlap`() {
-        // Real-world: TAROM cancels Satu Mare flights and increases Baia Mare flights
-        // Different outlets cover different angles but share key entities in titles
+    fun `same-event articles with different angles sharing only place names are not clustered`() {
+        // Real-world: TAROM cancels Satu Mare flights and increases Baia Mare flights. With plain Dice the titles
+        // linked through "TAROM", "București", "Baia Mare", "Satu Mare" (0.40 × 0.9 = 0.36); "Baia" and "Mare" are
+        // in more than a third of all articles, and the same weight made unrelated Baia Mare stories one story
         val satuMareSuspension = makeNews(1,
             "TAROM renunță la ruta București-Satu Mare și mută frecvența spre Baia Mare",
             "bunaziuamaramures.ro",
@@ -347,8 +380,46 @@ class NewsClusterServiceTest {
             "actualmm.ro",
             description = "Începând cu finalul lunii martie, compania va opera șase curse pe săptămână pe ruta Baia Mare – București, după ce două frecvențe au fost relocate de la Satu Mare",
             publishDate = LocalDateTime.of(2026, 2, 17, 9, 0))
-        val result = service.cluster(listOf(satuMareSuspension, baiaMaraIncrease))
-        assertEquals(1, result.size,
-            "Articles about same event (TAROM flight reallocation) should cluster via shared title keywords: TAROM, Baia Mare, București")
+        assertEquals(1, service.cluster(listOf(satuMareSuspension, baiaMaraIncrease)).size, "plain Dice links them")
+        assertEquals(2, cluster(listOf(satuMareSuspension, baiaMaraIncrease)).size)
+    }
+
+    @Test
+    fun `titles sharing only common words are not clustered`() {
+        // Real-world false merge: a preschool visit to the water plant joined a water outage story, and with it the
+        // top story of /populare, through "apei", "Baia", "Mare" (plain title word Dice 0.40 × 0.9 = 0.36)
+        val visit = makeNews(1, "Preșcolari în vizită la Stația de tratare a apei din Baia Mare", "infomm.ro")
+        val outage = makeNews(2, "Furnizarea apei potabile, sistată pe patru străzi din Baia Mare", "emaramures.ro")
+        assertEquals(1, service.cluster(listOf(visit, outage)).size, "plain Dice links them")
+        assertEquals(2, cluster(listOf(visit, outage)).size)
+    }
+
+    @Test
+    fun `each other source shows its article closest to the primary`() {
+        // source2 has an article on the primary's story and a later one on a story chained into the cluster
+        val accident = makeNews(1, "Accident grav pe DN18 la Baia Mare", "source1",
+            publishDate = LocalDateTime.of(2024, 1, 1, 10, 0))
+        val sameAccident = makeNews(2, "Accident grav pe DN18 la Baia Mare", "source2",
+            publishDate = LocalDateTime.of(2024, 1, 1, 10, 30))
+        val both = makeNews(3, "Accident grav pe DN18 la Baia Mare. Trafic blocat pe DN1C la Seini", "source3",
+            publishDate = LocalDateTime.of(2024, 1, 1, 11, 0))
+        val traffic = makeNews(4, "Trafic blocat pe DN1C la Seini", "source2",
+            publishDate = LocalDateTime.of(2024, 1, 1, 12, 0))
+        val result = cluster(listOf(traffic, both, sameAccident, accident))
+        assertEquals(1, result.size)
+        assertEquals(accident.id, result[0].primary.id)
+        assertEquals(listOf(sameAccident.id, both.id), result[0].duplicates.map { it.id },
+            "source2's accident article, not its latest one")
+    }
+
+    companion object {
+        // In how many of 30 days' articles each common word appears; rarer words weigh 1 either way
+        val COMMON_WORDS: DocumentFrequencies = run {
+            val rows = NewsClusterServiceTest::class.java.getResourceAsStream("/common-words.tsv")!!
+                .bufferedReader().readLines()
+                .filter { it.isNotBlank() && !it.startsWith("#") }
+                .map { it.split("\t") }
+            DocumentFrequencies(rows.first()[1].toInt(), rows.drop(1).associate { it[0] to it[1].toInt() })
+        }
     }
 }
