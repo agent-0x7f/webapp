@@ -3,12 +3,12 @@ package com.emilburzo.stirimm.stirimmwebapp.controller
 import com.emilburzo.stirimm.stirimmwebapp.formatTimeAgo
 import com.emilburzo.stirimm.stirimmwebapp.service.NewsCluster
 import com.emilburzo.stirimm.stirimmwebapp.service.NewsService
-import com.fasterxml.jackson.databind.ObjectMapper
 import org.springframework.stereotype.Controller
 import org.springframework.ui.Model
 import org.springframework.ui.set
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.servlet.view.RedirectView
+import tools.jackson.databind.ObjectMapper
 import java.time.LocalDateTime
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
