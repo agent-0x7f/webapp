@@ -24,7 +24,7 @@ News aggregation webapp for Maramureș region (Romania) — displays recent news
 
 ## Architecture
 
-**Stack:** Kotlin 1.9 / Java 21 / Spring Boot 3.4 / PostgreSQL / Mustache templates / Maven
+**Stack:** Kotlin 2.4 / Java 21 / Spring Boot 4.2 / PostgreSQL / Mustache templates / Maven
 
 Two-route app (`GET /` chronological, `GET /populare` multi-source sorted by source count). `GET /popular` 301-redirects to `/populare`. Layered architecture:
 
