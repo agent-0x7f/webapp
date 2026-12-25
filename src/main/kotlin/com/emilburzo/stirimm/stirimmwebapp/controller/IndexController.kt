@@ -78,7 +78,8 @@ class IndexController(
                 "itemListElement" to items
             )
         )
-        return objectMapper.writeValueAsString(jsonLd)
+        // The template prints this raw inside <script>, which a "</script>" in a headline would close
+        return objectMapper.writeValueAsString(jsonLd).replace("<", "\\u003c")
     }
 
 }
