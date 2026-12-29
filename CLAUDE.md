@@ -51,7 +51,7 @@ All source lives under `src/main/kotlin/com/emilburzo/stirimm/stirimmwebapp/`.
 
 ## Deployment
 
-Docker image built via GitHub Actions on push to master. Multi-arch (amd64/arm64). Distroless runtime image (`gcr.io/distroless/java21-debian12:nonroot`). Deployed to Kubernetes with liveness/readiness probes — see `.ci/deploy.yaml` and `.ci/deploy.sh`. Image tagged with `latest`, run number, and short SHA.
+Docker image built via GitHub Actions on push to master. Multi-arch (amd64/arm64). Distroless runtime image (`gcr.io/distroless/java21-debian12:nonroot`). Deployed to Kubernetes with liveness/readiness probes — see `.ci/deploy.yaml`, which `.gitea/workflows/ci.yaml` deploys. Image tagged with `latest`, run number, and short SHA.
 
 ## Investigation & Research Guidelines
 
